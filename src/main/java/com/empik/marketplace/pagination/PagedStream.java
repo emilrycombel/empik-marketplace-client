@@ -31,6 +31,23 @@ public final class PagedStream<T> {
         this.executor = Executors.newVirtualThreadPerTaskExecutor();
     }
 
+    /**
+     * Creates a lazy {@link Stream} that paginates through results, prefetching pages ahead.
+     *
+     * <p>The returned stream <strong>must be closed</strong> (e.g. via try-with-resources)
+     * to shut down the internal executor used for prefetching. Failing to close the stream
+     * will leak threads.
+     *
+     * <pre>{@code
+     * try (Stream<Offer> offers = PagedStream.create(fetcher, 50)) {
+     *     offers.filter(Offer::active).forEach(System.out::println);
+     * }
+     * }</pre>
+     *
+     * @param fetcher  function that loads a single page given offset and limit
+     * @param pageSize number of items per page
+     * @return a closeable stream of all items across all pages
+     */
     public static <T> Stream<T> create(PageFetcher<T> fetcher, int pageSize) {
         PagedStream<T> paged = new PagedStream<>(fetcher, pageSize);
         Iterator<T> iterator = paged.iterator();
