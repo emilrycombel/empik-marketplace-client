@@ -3,109 +3,115 @@ package com.empik.marketplace.pagination;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Spliterator;
 import java.util.Spliterators;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
+/**
+ * Offset-based pagination exposed as a lazy {@link Stream}.
+ *
+ * <p>Nothing is requested until the stream is traversed. Pages load in parallel on virtual
+ * threads, and every time a page is taken one more is requested, so while a page is being read
+ * {@code prefetchPages} further pages are loading or loaded. Pages requested before the
+ * {@code total_count} was known are dropped if they turn out to lie past the end.
+ *
+ * <p>The stream ends at the first empty page, or once the offset reaches the {@code total_count}
+ * reported by the API. Errors from the API are rethrown to the consumer instead of ending the
+ * stream silently.
+ */
 public final class PagedStream<T> {
 
     private static final Logger log = LogManager.getLogger(PagedStream.class);
-    private static final int PREFETCH_AHEAD = 2;
 
     private final PageFetcher<T> fetcher;
     private final int pageSize;
-    private final ExecutorService executor;
+    private final int prefetchPages;
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final Deque<Pending<T>> pending = new ArrayDeque<>();
+    private volatile boolean closed;
 
-    private PagedStream(PageFetcher<T> fetcher, int pageSize) {
+    private PagedStream(PageFetcher<T> fetcher, int pageSize, int prefetchPages) {
         this.fetcher = fetcher;
         this.pageSize = pageSize;
-        this.executor = Executors.newVirtualThreadPerTaskExecutor();
+        this.prefetchPages = Math.max(1, prefetchPages);
     }
 
     /**
-     * Creates a lazy {@link Stream} that paginates through results, prefetching pages ahead.
+     * Creates a lazy stream over all pages.
      *
-     * <p>The returned stream <strong>must be closed</strong> (e.g. via try-with-resources)
-     * to shut down the internal executor used for prefetching. Failing to close the stream
-     * will leak threads.
+     * <p>The returned stream <strong>must be closed</strong> (for example with try-with-resources)
+     * unless it is read to the end: closing cancels in-flight page requests and stops the
+     * prefetch threads.
      *
      * <pre>{@code
-     * try (Stream<Offer> offers = PagedStream.create(fetcher, 50)) {
+     * try (Stream<Offer> offers = client.offers().list(new OfferFilter())) {
      *     offers.filter(Offer::active).forEach(System.out::println);
      * }
      * }</pre>
      *
-     * @param fetcher  function that loads a single page given offset and limit
-     * @param pageSize number of items per page
-     * @return a closeable stream of all items across all pages
+     * @param fetcher loads a single page given an offset and limit
+     * @param options page size and number of pages to load ahead
      */
-    public static <T> Stream<T> create(PageFetcher<T> fetcher, int pageSize) {
-        PagedStream<T> paged = new PagedStream<>(fetcher, pageSize);
-        Iterator<T> iterator = paged.iterator();
-        Spliterator<T> spliterator = Spliterators.spliteratorUnknownSize(iterator, Spliterator.ORDERED);
-        return StreamSupport.stream(spliterator, false)
-                .onClose(paged::shutdown);
+    public static <T> Stream<T> create(PageFetcher<T> fetcher, PagingOptions options) {
+        if (fetcher == null) {
+            throw new IllegalArgumentException("fetcher must not be null");
+        }
+        PagingOptions opts = options == null ? PagingOptions.DEFAULT : options;
+        PagedStream<T> paged = new PagedStream<>(fetcher, opts.pageSize(), opts.prefetchPages());
+        Spliterator<T> spliterator = Spliterators.spliteratorUnknownSize(
+                paged.new PrefetchingIterator(), Spliterator.ORDERED | Spliterator.NONNULL);
+        return StreamSupport.stream(spliterator, false).onClose(paged::close);
     }
 
-    private void shutdown() {
-        executor.shutdown();
+    private record Pending<T>(long offset, CompletableFuture<PageResult<T>> future) {
     }
 
-    private Iterator<T> iterator() {
-        return new PrefetchingIterator();
+    private void close() {
+        closed = true;
+        synchronized (pending) {
+            pending.forEach(p -> p.future().cancel(true));
+            pending.clear();
+        }
+        executor.shutdownNow();
     }
 
-    private class PrefetchingIterator implements Iterator<T> {
+    private final class PrefetchingIterator implements Iterator<T> {
 
-        private final BlockingQueue<CompletableFuture<PageResult<T>>> buffer =
-                new ArrayBlockingQueue<>(PREFETCH_AHEAD + 1);
-        private List<T> currentItems = List.of();
-        private int indexInPage = 0;
-        private int nextPageOffset = 0;
+        private Iterator<T> current = List.<T>of().iterator();
+        private long nextOffset;
         private long totalCount = -1;
-        private boolean exhausted = false;
-
-        PrefetchingIterator() {
-            prefetchPages();
-        }
-
-        private void prefetchPages() {
-            int pagesToPrefetch = PREFETCH_AHEAD + 1 - buffer.size();
-            for (int i = 0; i < pagesToPrefetch; i++) {
-                if (totalCount >= 0 && nextPageOffset >= totalCount) {
-                    break;
-                }
-                int offset = nextPageOffset;
-                nextPageOffset += pageSize;
-                CompletableFuture<PageResult<T>> future = CompletableFuture.supplyAsync(
-                        () -> {
-                            log.debug("Fetching page at offset={} limit={}", offset, pageSize);
-                            return fetcher.fetch(offset, pageSize);
-                        },
-                        executor
-                );
-                buffer.offer(future);
-            }
-        }
+        private boolean started;
+        private boolean finished;
 
         @Override
         public boolean hasNext() {
-            if (exhausted) {
-                return false;
+            while (!current.hasNext()) {
+                if (finished || closed) {
+                    return false;
+                }
+                if (!started) {
+                    started = true;
+                    // The current page plus all but one of the pages ahead; taking a page requests one more.
+                    request(prefetchPages);
+                }
+                if (!loadNextPage()) {
+                    finished = true;
+                    shutdown();
+                    return false;
+                }
             }
-            if (indexInPage < currentItems.size()) {
-                return true;
-            }
-            return loadNextPage();
+            return true;
         }
 
         @Override
@@ -113,36 +119,70 @@ public final class PagedStream<T> {
             if (!hasNext()) {
                 throw new NoSuchElementException();
             }
-            return currentItems.get(indexInPage++);
+            return current.next();
         }
 
         private boolean loadNextPage() {
-            while (!buffer.isEmpty()) {
-                try {
-                    CompletableFuture<PageResult<T>> future = buffer.poll();
-                    if (future == null) {
-                        break;
-                    }
-                    PageResult<T> result = future.join();
-                    totalCount = result.totalCount();
-                    currentItems = result.items();
-                    indexInPage = 0;
+            Pending<T> next;
+            synchronized (pending) {
+                next = pending.pollFirst();
+            }
+            if (next == null) {
+                return false;
+            }
+            if (totalCount >= 0 && next.offset() >= totalCount) {
+                // Requested before the total was known and lies past the end.
+                next.future().cancel(true);
+                return false;
+            }
+            PageResult<T> page;
+            try {
+                page = next.future().join();
+            } catch (CancellationException e) {
+                return false;
+            } catch (CompletionException e) {
+                finished = true;
+                shutdown();
+                if (e.getCause() instanceof RuntimeException re) {
+                    throw re;
+                }
+                throw new IllegalStateException("Failed to fetch page", e.getCause());
+            }
+            if (page.totalCount() >= 0) {
+                totalCount = page.totalCount();
+            }
+            if (page.items().isEmpty()) {
+                return false;
+            }
+            current = page.items().iterator();
+            // Keep the same number of pages ahead of the one now being read.
+            request(1);
+            return true;
+        }
 
-                    prefetchPages();
-
-                    if (!currentItems.isEmpty()) {
-                        return true;
-                    }
-                } catch (Exception e) {
-                    exhausted = true;
-                    if (e.getCause() instanceof RuntimeException re) {
-                        throw re;
-                    }
-                    throw new RuntimeException("Failed to fetch page", e);
+        private void request(int pages) {
+            for (int i = 0; i < pages && !closed; i++) {
+                if (totalCount >= 0 && nextOffset >= totalCount) {
+                    return;
+                }
+                long offset = nextOffset;
+                nextOffset += pageSize;
+                CompletableFuture<PageResult<T>> future = CompletableFuture.supplyAsync(() -> {
+                    log.debug("Fetching page offset={} limit={}", offset, pageSize);
+                    return fetcher.fetch(offset, pageSize);
+                }, executor);
+                synchronized (pending) {
+                    pending.addLast(new Pending<>(offset, future));
                 }
             }
-            exhausted = true;
-            return false;
+        }
+
+        private void shutdown() {
+            synchronized (pending) {
+                pending.forEach(p -> p.future().cancel(true));
+                pending.clear();
+            }
+            executor.shutdown();
         }
     }
 }

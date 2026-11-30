@@ -3,24 +3,30 @@ package com.empik.marketplace.message;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
-import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.List;
 
+/**
+ * One message in a {@link MessageThread}.
+ */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record Message(
         @JsonProperty("id") String id,
-        @JsonProperty("thread_id") String threadId,
         @JsonProperty("body") String body,
-        @JsonProperty("from") MessageParticipant from,
-        @JsonProperty("to") List<MessageParticipant> to,
-        @JsonProperty("date_created") Instant dateCreated,
-        @JsonProperty("is_read") boolean read
+        @JsonProperty("date_created") OffsetDateTime dateCreated,
+        @JsonProperty("from") Sender from,
+        @JsonProperty("to") List<MessageThread.Participant> to,
+        @JsonProperty("attachments") List<Attachment> attachments
 ) {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record MessageParticipant(
-            @JsonProperty("type") String type,
-            @JsonProperty("display_name") String displayName
-    ) {
+    public record Sender(@JsonProperty("type") String type,
+                         @JsonProperty("display_name") String displayName) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Attachment(@JsonProperty("id") String id,
+                             @JsonProperty("name") String name,
+                             @JsonProperty("size") Long size) {
     }
 }

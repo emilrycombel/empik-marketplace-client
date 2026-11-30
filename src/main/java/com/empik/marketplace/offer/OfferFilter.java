@@ -1,65 +1,73 @@
 package com.empik.marketplace.offer;
 
+import com.empik.marketplace.internal.Args;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
+import java.util.List;
 
+/**
+ * Filters for OF21 (list the shop's offers). All criteria are optional.
+ */
 public class OfferFilter {
 
-    private String shopId;
+    /** Sort fields OF21 accepts. */
+    public enum Sort {
+        TOTAL_PRICE("totalPrice"), PRICE("price"), PRODUCT_TITLE("productTitle");
+
+        private final String param;
+
+        Sort(String param) {
+            this.param = param;
+        }
+    }
+
+    private String sku;
     private String productId;
-    private Boolean active;
-    private String stateCode;
-    private String ean;
-    private LocalDateTime updatedSince;
-    private String shopSku;
+    private List<String> offerStateCodes;
+    private Boolean favorite;
+    private Sort sort;
+    private boolean descending;
 
-    public OfferFilter shopId(String shopId) {
-        this.shopId = shopId;
+    /** Offer SKU (the shop's own SKU). */
+    public OfferFilter sku(String sku) {
+        this.sku = Args.notBlank(sku, "sku");
         return this;
     }
 
+    /** Product SKU in the marketplace catalogue. */
     public OfferFilter productId(String productId) {
-        this.productId = productId;
+        this.productId = Args.notBlank(productId, "productId");
         return this;
     }
 
-    public OfferFilter active(Boolean active) {
-        this.active = active;
+    /** Offer condition codes, e.g. {@code 11} for new. */
+    public OfferFilter offerStateCodes(List<String> codes) {
+        this.offerStateCodes = List.copyOf(Args.notEmpty(codes, "offerStateCodes"));
         return this;
     }
 
-    public OfferFilter stateCode(String stateCode) {
-        this.stateCode = stateCode;
+    public OfferFilter favorite(boolean favorite) {
+        this.favorite = favorite;
         return this;
     }
 
-    public OfferFilter ean(String ean) {
-        this.ean = ean;
-        return this;
-    }
-
-    public OfferFilter updatedSince(LocalDateTime updatedSince) {
-        this.updatedSince = updatedSince;
-        return this;
-    }
-
-    public OfferFilter shopSku(String shopSku) {
-        this.shopSku = shopSku;
+    public OfferFilter sort(Sort sort, boolean descending) {
+        this.sort = Args.notNull(sort, "sort");
+        this.descending = descending;
         return this;
     }
 
     public MultiValueMap<String, String> toQueryParams() {
         MultiValueMap<String, String> params = new LinkedMultiValueMap<>();
-        if (shopId != null) params.add("shop_id", shopId);
+        if (sku != null) params.add("sku", sku);
         if (productId != null) params.add("product_id", productId);
-        if (active != null) params.add("active", active.toString());
-        if (stateCode != null) params.add("state_code", stateCode);
-        if (ean != null) params.add("ean", ean);
-        if (updatedSince != null) params.add("updated_since", updatedSince.format(DateTimeFormatter.ISO_DATE_TIME));
-        if (shopSku != null) params.add("shop_sku", shopSku);
+        if (offerStateCodes != null) params.add("offer_state_codes", String.join(",", offerStateCodes));
+        if (favorite != null) params.add("favorite", favorite.toString());
+        if (sort != null) {
+            params.add("sort", sort.param);
+            params.add("order", descending ? "desc" : "asc");
+        }
         return params;
     }
 }

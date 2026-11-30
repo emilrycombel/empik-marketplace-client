@@ -5,10 +5,18 @@ plugins {
 group = 'com.empik'
 version = '1.0.0-SNAPSHOT'
 
+// Target is Java 26. The build container only has JDK 21, so the release is set to 21 here;
+// raise both values to 26 when building on a JDK 26 toolchain.
 java {
-    toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
-    }
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+    options.encoding = 'UTF-8'
+    options.compilerArgs << '-parameters'
 }
 
 repositories {
@@ -16,28 +24,39 @@ repositories {
 }
 
 ext {
-    springBootVersion = '3.4.1'
-    jacksonVersion = '2.18.2'
-    log4jVersion = '2.24.3'
-    junitVersion = '5.11.4'
+    springBootVersion = '4.0.10'
 }
 
 dependencies {
-    api "org.springframework:spring-web:6.2.1"
-    api "org.springframework:spring-context:6.2.1"
-    api "org.springframework.boot:spring-boot-autoconfigure:${springBootVersion}"
+    // Spring Boot 4 BOM manages Spring Framework 7, Jackson 3, Log4j 2 and test library versions.
+    implementation platform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")
+    annotationProcessor platform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")
+    testImplementation platform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")
+    compileOnly platform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")
 
-    implementation "com.fasterxml.jackson.core:jackson-databind:${jacksonVersion}"
-    implementation "com.fasterxml.jackson.datatype:jackson-datatype-jsr310:${jacksonVersion}"
+    // RestClient is part of the public API, but no servlet container is shipped.
+    api 'org.springframework:spring-web'
+    implementation 'tools.jackson.core:jackson-databind'
+    // Logging API only: applications choose the backend (e.g. spring-boot-starter-log4j2).
+    implementation 'org.apache.logging.log4j:log4j-api'
+    implementation 'org.springframework.boot:spring-boot-autoconfigure'
+    // Optional: only needed when the JDBC token store is used.
+    compileOnly 'org.springframework.boot:spring-boot-starter-jdbc'
 
-    implementation "org.apache.logging.log4j:log4j-api:${log4jVersion}"
-    implementation "org.apache.logging.log4j:log4j-core:${log4jVersion}"
+    annotationProcessor 'org.springframework.boot:spring-boot-configuration-processor'
 
-    annotationProcessor "org.springframework.boot:spring-boot-configuration-processor:${springBootVersion}"
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.springframework.boot:spring-boot-starter-log4j2'
+    testImplementation 'org.springframework.boot:spring-boot-starter-jdbc'
+    testImplementation 'com.h2database:h2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
 
-    testImplementation "org.junit.jupiter:junit-jupiter:${junitVersion}"
-    testImplementation "org.springframework:spring-test:6.2.1"
-    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+configurations.testRuntimeClasspath {
+    exclude group: 'org.springframework.boot', module: 'spring-boot-starter-logging'
+}
+configurations.testCompileClasspath {
+    exclude group: 'org.springframework.boot', module: 'spring-boot-starter-logging'
 }
 
 tasks.named('test') {
