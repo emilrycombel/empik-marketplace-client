@@ -42,6 +42,25 @@ class TokenStoreTest {
     }
 
     @Test
+    void aclCheckFlagsOtherPrincipalsGrantedAccess() {
+        java.nio.file.attribute.UserPrincipal me = () -> "me";
+        java.nio.file.attribute.UserPrincipal users = () -> "BUILTIN\\Users";
+        var allowMe = java.nio.file.attribute.AclEntry.newBuilder()
+                .setType(java.nio.file.attribute.AclEntryType.ALLOW).setPrincipal(me)
+                .setPermissions(java.nio.file.attribute.AclEntryPermission.READ_DATA).build();
+        var allowUsers = java.nio.file.attribute.AclEntry.newBuilder()
+                .setType(java.nio.file.attribute.AclEntryType.ALLOW).setPrincipal(users)
+                .setPermissions(java.nio.file.attribute.AclEntryPermission.READ_DATA).build();
+        var denyUsers = java.nio.file.attribute.AclEntry.newBuilder()
+                .setType(java.nio.file.attribute.AclEntryType.DENY).setPrincipal(users)
+                .setPermissions(java.nio.file.attribute.AclEntryPermission.READ_DATA).build();
+
+        assertThat(FileTokenStore.otherPrincipalsWithAccess(java.util.List.of(allowMe, denyUsers), me)).isEmpty();
+        assertThat(FileTokenStore.otherPrincipalsWithAccess(java.util.List.of(allowMe, allowUsers), me))
+                .containsExactly(users);
+    }
+
+    @Test
     void providerRejectsBlankKeyAndKeepsTheOldOne() {
         InMemoryTokenStore store = new InMemoryTokenStore("old");
         PersistedTokenProvider provider = new PersistedTokenProvider(store);

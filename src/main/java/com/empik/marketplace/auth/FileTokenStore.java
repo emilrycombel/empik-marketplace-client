@@ -11,6 +11,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryPermission;
 import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
@@ -56,8 +57,12 @@ public class FileTokenStore implements TokenStore {
                 tmp = Files.createTempFile(dir, ".mirakl-token", ".tmp",
                         PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
             } else {
-                // Created with an owner-only ACL, so it is never readable by others, not even briefly.
-                tmp = Files.createTempFile(dir, ".mirakl-token", ".tmp", ownerOnlyAcl(dir));
+                UserPrincipal user = currentUser(dir);
+                tmp = Files.createTempFile(dir, ".mirakl-token", ".tmp", ownerOnlyAcl(user));
+                // Java cannot mark the DACL as protected, so Windows may still merge in access that the
+                // directory grants by inheritance. Check the empty file and refuse to write the key if
+                // anyone else can access it.
+                requireOwnerOnly(tmp, user);
             }
             Files.writeString(tmp, apiKey, StandardCharsets.UTF_8);
             try {
@@ -83,16 +88,11 @@ public class FileTokenStore implements TokenStore {
     }
 
     /**
-     * On ACL file systems (Windows), an {@code acl:acl} creation attribute granting only the current
-     * user access. It replaces the inherited ACL when the file is created; a move on the same volume
-     * keeps it. Fails when the file system supports neither POSIX permissions nor ACLs.
+     * On ACL file systems (Windows), an {@code acl:acl} creation attribute granting only the given
+     * user access. Windows may still add entries the directory passes on by inheritance, which
+     * {@link #requireOwnerOnly} checks for before the key is written.
      */
-    static FileAttribute<List<AclEntry>> ownerOnlyAcl(Path dir) throws IOException {
-        if (!FileSystems.getDefault().supportedFileAttributeViews().contains("acl")) {
-            throw new IOException("Cannot protect the API key in " + dir + ": no POSIX or ACL support");
-        }
-        UserPrincipal user = dir.getFileSystem().getUserPrincipalLookupService()
-                .lookupPrincipalByName(System.getProperty("user.name"));
+    static FileAttribute<List<AclEntry>> ownerOnlyAcl(UserPrincipal user) {
         List<AclEntry> acl = List.of(AclEntry.newBuilder()
                 .setType(AclEntryType.ALLOW)
                 .setPrincipal(user)
@@ -109,6 +109,37 @@ public class FileTokenStore implements TokenStore {
                 return acl;
             }
         };
+    }
+
+    private static UserPrincipal currentUser(Path dir) throws IOException {
+        if (!FileSystems.getDefault().supportedFileAttributeViews().contains("acl")) {
+            throw new IOException("Cannot protect the API key in " + dir + ": no POSIX or ACL support");
+        }
+        return dir.getFileSystem().getUserPrincipalLookupService()
+                .lookupPrincipalByName(System.getProperty("user.name"));
+    }
+
+    private static void requireOwnerOnly(Path file, UserPrincipal user) throws IOException {
+        AclFileAttributeView view = Files.getFileAttributeView(file, AclFileAttributeView.class);
+        if (view == null) {
+            throw new IOException("Cannot read the access list of " + file);
+        }
+        List<UserPrincipal> others = otherPrincipalsWithAccess(view.getAcl(), user);
+        if (!others.isEmpty()) {
+            throw new IOException("Refusing to store the API key in " + file.getParent()
+                    + ": the directory grants inherited access to " + others
+                    + ". Use a directory only you can access.");
+        }
+    }
+
+    /** Principals other than {@code user} that an ALLOW entry grants any access to. */
+    static List<UserPrincipal> otherPrincipalsWithAccess(List<AclEntry> acl, UserPrincipal user) {
+        return acl.stream()
+                .filter(e -> e.type() == AclEntryType.ALLOW)
+                .map(AclEntry::principal)
+                .filter(p -> !p.equals(user))
+                .distinct()
+                .toList();
     }
 
     private static boolean posix() {
