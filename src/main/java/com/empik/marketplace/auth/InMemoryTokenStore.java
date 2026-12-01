@@ -1,7 +1,11 @@
 package com.empik.marketplace.auth;
 
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
+/**
+ * Keeps the key in memory only; it is lost on restart.
+ */
 public class InMemoryTokenStore implements TokenStore {
 
     private final AtomicReference<String> apiKey = new AtomicReference<>();
@@ -14,12 +18,12 @@ public class InMemoryTokenStore implements TokenStore {
     }
 
     @Override
-    public String getApiKey() {
-        return apiKey.get();
+    public Optional<String> load() {
+        return Optional.ofNullable(apiKey.get());
     }
 
     @Override
-    public void storeApiKey(String apiKey) {
+    public void save(String apiKey) {
         this.apiKey.set(apiKey);
     }
 }

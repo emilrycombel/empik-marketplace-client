@@ -1,88 +1,130 @@
 package com.empik.marketplace;
 
-import com.empik.marketplace.auth.ApiKeyAuthenticator;
-import com.empik.marketplace.auth.InMemoryTokenStore;
+import com.empik.marketplace.auth.FileTokenStore;
+import com.empik.marketplace.auth.JdbcTokenStore;
+import com.empik.marketplace.auth.PersistedTokenProvider;
+import com.empik.marketplace.auth.StaticTokenProvider;
+import com.empik.marketplace.auth.TokenProvider;
 import com.empik.marketplace.auth.TokenStore;
-import com.empik.marketplace.competition.CompetitionClient;
-import com.empik.marketplace.exception.MiraklResponseErrorHandler;
-import com.empik.marketplace.message.MessageClient;
-import com.empik.marketplace.offer.OfferClient;
-import com.empik.marketplace.order.OrderClient;
-import com.empik.marketplace.product.ProductClient;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.AnyNestedCondition;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.web.client.RestClient;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.type.AnnotatedTypeMetadata;
+import org.springframework.util.StringUtils;
 
-@AutoConfiguration
+import javax.sql.DataSource;
+import java.nio.file.Path;
+
+/**
+ * Creates a {@link MiraklClient} when an API key source is configured: {@code empik.marketplace.api-key},
+ * {@code empik.marketplace.api-key-file}, {@code empik.marketplace.token-store=jdbc}, or a {@link TokenStore} bean.
+ * Without any of these the application starts normally and no client is created.
+ */
+@AutoConfiguration(afterName = "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration")
 @EnableConfigurationProperties(MiraklClientProperties.class)
 public class MiraklClientAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public TokenStore tokenStore(MiraklClientProperties properties) {
-        return new InMemoryTokenStore(properties.apiKey());
+    @Conditional(ApiKeyConfiguredCondition.class)
+    public TokenProvider miraklTokenProvider(MiraklClientProperties properties,
+                                             ObjectProvider<TokenStore> tokenStore) {
+        TokenStore store = tokenStore.getIfAvailable();
+        if (store == null && "jdbc".equalsIgnoreCase(properties.tokenStore())) {
+            throw new IllegalStateException(
+                    "empik.marketplace.token-store=jdbc requires a DataSource bean (add spring-boot-starter-jdbc)");
+        }
+        if (store == null && StringUtils.hasText(properties.apiKeyFile())) {
+            store = new FileTokenStore(Path.of(properties.apiKeyFile().strip()));
+        }
+        if (store != null) {
+            PersistedTokenProvider provider = new PersistedTokenProvider(store);
+            // Seed an empty store from the configured key. A stored key wins over configuration,
+            // so a key rotated with saveToken(..) survives restarts.
+            if (StringUtils.hasText(properties.apiKey()) && store.load().isEmpty()) {
+                provider.saveToken(properties.apiKey());
+            }
+            return provider;
+        }
+        if (StringUtils.hasText(properties.apiKey())) {
+            return new StaticTokenProvider(properties.apiKey());
+        }
+        throw new IllegalStateException("No Mirakl API key source configured");
     }
 
     @Bean
     @ConditionalOnMissingBean
-    public ApiKeyAuthenticator apiKeyAuthenticator(TokenStore tokenStore) {
-        return new ApiKeyAuthenticator(tokenStore);
-    }
-
-    @Bean
-    @ConditionalOnMissingBean(name = "miraklRestClient")
-    public RestClient miraklRestClient(MiraklClientProperties properties,
-                                       ApiKeyAuthenticator apiKeyAuthenticator,
-                                       ObjectMapper objectMapper) {
-        return RestClient.builder()
-                .baseUrl(properties.baseUrl() + "/api")
-                .requestInterceptor(apiKeyAuthenticator)
-                .defaultHeader(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE)
-                .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
-                .defaultStatusHandler(new MiraklResponseErrorHandler(objectMapper))
+    @ConditionalOnBean(TokenProvider.class)
+    public MiraklClient miraklClient(MiraklClientProperties properties, TokenProvider tokenProvider) {
+        if (!StringUtils.hasText(properties.baseUrl())) {
+            throw new IllegalStateException("empik.marketplace.base-url must be set");
+        }
+        return MiraklClient.builder()
+                .baseUrl(properties.baseUrl())
+                .tokenProvider(tokenProvider)
+                .connectTimeout(properties.connectTimeout())
+                .readTimeout(properties.readTimeout())
+                .maxRetries(properties.rateLimit().maxRetries())
+                .initialRetryDelay(properties.rateLimit().initialDelay())
+                .pageSize(properties.pagination().pageSize())
+                .prefetchPages(properties.pagination().prefetchPages())
                 .build();
     }
 
-    @Bean
-    @ConditionalOnMissingBean
-    public ProductClient productClient(RestClient miraklRestClient, MiraklClientProperties properties) {
-        return new ProductClient(miraklRestClient, properties.pageSize());
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnBean(DataSource.class)
+    @ConditionalOnProperty(prefix = "empik.marketplace", name = "token-store", havingValue = "jdbc")
+    static class JdbcTokenStoreConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean(TokenStore.class)
+        JdbcTokenStore miraklJdbcTokenStore(DataSource dataSource, MiraklClientProperties properties) {
+            MiraklClientProperties.Jdbc jdbc = properties.jdbc();
+            JdbcTokenStore store = new JdbcTokenStore(dataSource, jdbc.tableName(), jdbc.storeKey());
+            if (jdbc.initTable()) {
+                store.initTable();
+            }
+            return store;
+        }
     }
 
-    @Bean
-    @ConditionalOnMissingBean
-    public OfferClient offerClient(RestClient miraklRestClient, MiraklClientProperties properties) {
-        return new OfferClient(miraklRestClient, properties.pageSize());
+    /** Matches when any source of an API key is configured. */
+    static class ApiKeyConfiguredCondition extends AnyNestedCondition {
+
+        ApiKeyConfiguredCondition() {
+            super(ConfigurationPhase.REGISTER_BEAN);
+        }
+
+        @Conditional(ApiKeyPropertyCondition.class)
+        static class ApiKeyProperty {
+        }
+
+        @ConditionalOnProperty(prefix = "empik.marketplace", name = "token-store", havingValue = "jdbc")
+        static class JdbcStore {
+        }
+
+        @ConditionalOnBean(TokenStore.class)
+        static class TokenStoreBean {
+        }
     }
 
-    @Bean
-    @ConditionalOnMissingBean
-    public OrderClient orderClient(RestClient miraklRestClient, MiraklClientProperties properties) {
-        return new OrderClient(miraklRestClient, properties.pageSize());
-    }
+    /** Non-blank {@code api-key} or {@code api-key-file}; blank values do not count. */
+    static class ApiKeyPropertyCondition implements Condition {
 
-    @Bean
-    @ConditionalOnMissingBean
-    public MessageClient messageClient(RestClient miraklRestClient, MiraklClientProperties properties) {
-        return new MessageClient(miraklRestClient, properties.pageSize());
-    }
-
-    @Bean
-    @ConditionalOnMissingBean
-    public CompetitionClient competitionClient(RestClient miraklRestClient, MiraklClientProperties properties) {
-        return new CompetitionClient(miraklRestClient, properties.pageSize());
-    }
-
-    @Bean
-    @ConditionalOnMissingBean
-    public MiraklClient miraklClient(ProductClient productClient, OfferClient offerClient,
-                                     OrderClient orderClient, MessageClient messageClient,
-                                     CompetitionClient competitionClient) {
-        return new MiraklClient(productClient, offerClient, orderClient, messageClient, competitionClient);
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            var env = context.getEnvironment();
+            return StringUtils.hasText(env.getProperty("empik.marketplace.api-key"))
+                    || StringUtils.hasText(env.getProperty("empik.marketplace.api-key-file"));
+        }
     }
 }

@@ -1,51 +1,58 @@
 package com.empik.marketplace.product;
 
+import com.empik.marketplace.internal.Args;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 
+/**
+ * Criteria for P31. Mirakl's seller API looks products up by reference only, so at least one
+ * reference (for example an EAN) is required, and at most {@value #MAX_REFERENCES}.
+ */
 public class ProductFilter {
 
-    private String categoryCode;
-    private Boolean active;
-    private String ean;
-    private LocalDateTime updatedSince;
-    private String shopId;
+    public static final int MAX_REFERENCES = 100;
 
-    public ProductFilter categoryCode(String categoryCode) {
-        this.categoryCode = categoryCode;
-        return this;
-    }
-
-    public ProductFilter active(Boolean active) {
-        this.active = active;
-        return this;
-    }
+    private final List<ProductReference> references = new ArrayList<>();
+    private String locale;
 
     public ProductFilter ean(String ean) {
-        this.ean = ean;
+        return reference(ProductReference.ean(ean));
+    }
+
+    public ProductFilter reference(ProductReference reference) {
+        Args.notNull(reference, "reference");
+        if (references.size() >= MAX_REFERENCES) {
+            throw new IllegalArgumentException("references accepts at most " + MAX_REFERENCES + " values");
+        }
+        references.add(reference);
         return this;
     }
 
-    public ProductFilter updatedSince(LocalDateTime updatedSince) {
-        this.updatedSince = updatedSince;
+    public ProductFilter references(List<ProductReference> refs) {
+        Args.notEmpty(refs, "references");
+        if (references.size() + refs.size() > MAX_REFERENCES) {
+            throw new IllegalArgumentException("references accepts at most " + MAX_REFERENCES + " values");
+        }
+        refs.forEach(this::reference);
         return this;
     }
 
-    public ProductFilter shopId(String shopId) {
-        this.shopId = shopId;
+    /** Locale for labels, e.g. {@code pl_PL}. */
+    public ProductFilter locale(String locale) {
+        this.locale = Args.notBlank(locale, "locale");
         return this;
     }
 
     public MultiValueMap<String, String> toQueryParams() {
+        if (references.isEmpty()) {
+            throw new IllegalStateException("ProductFilter needs at least one product reference");
+        }
         MultiValueMap<String, String> params = new LinkedMultiValueMap<>();
-        if (categoryCode != null) params.add("category_code", categoryCode);
-        if (active != null) params.add("active", active.toString());
-        if (ean != null) params.add("product_references", "EAN|" + ean);
-        if (updatedSince != null) params.add("updated_since", updatedSince.format(DateTimeFormatter.ISO_DATE_TIME));
-        if (shopId != null) params.add("shop_id", shopId);
+        params.add("product_references", String.join(",", references.stream().map(ProductReference::toParam).toList()));
+        if (locale != null) params.add("locale", locale);
         return params;
     }
 }
