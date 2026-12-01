@@ -3,7 +3,9 @@ package com.empik.marketplace.pagination;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.Set;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Spliterator;
@@ -79,6 +81,7 @@ public final class CursorPagedStream<T> {
 
     private void produce() {
         String token = null;
+        Set<String> seen = new HashSet<>();
         try {
             while (!closed) {
                 Page<T> page = fetcher.apply(token);
@@ -95,8 +98,8 @@ public final class CursorPagedStream<T> {
                     queue.put(new Signal.End<>());
                     return;
                 }
-                if (next.equals(token)) {
-                    throw new IllegalStateException("Mirakl returned the same page token again: " + next);
+                if (!seen.add(next)) {
+                    throw new IllegalStateException("Mirakl returned an already used page token: " + next);
                 }
                 token = next;
             }

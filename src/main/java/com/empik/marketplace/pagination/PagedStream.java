@@ -88,8 +88,8 @@ public final class PagedStream<T> {
                 active.cancel(true);
                 active = null;
             }
+            executor.shutdownNow();
         }
-        executor.shutdownNow();
     }
 
     private final class PrefetchingIterator implements Iterator<T> {
@@ -178,17 +178,22 @@ public final class PagedStream<T> {
         }
 
         private void request(int pages) {
-            for (int i = 0; i < pages && !closed; i++) {
+            for (int i = 0; i < pages; i++) {
                 if (totalCount >= 0 && nextOffset >= totalCount) {
                     return;
                 }
-                long offset = nextOffset;
-                nextOffset += pageSize;
-                CompletableFuture<PageResult<T>> future = CompletableFuture.supplyAsync(() -> {
-                    log.debug("Fetching page offset={} limit={}", offset, pageSize);
-                    return fetcher.fetch(offset, pageSize);
-                }, executor);
+                // Check, submit and register under the lock close() and shutdown() hold while they
+                // stop the executor, so a closed executor never receives a page request.
                 synchronized (pending) {
+                    if (closed || executor.isShutdown()) {
+                        return;
+                    }
+                    long offset = nextOffset;
+                    nextOffset += pageSize;
+                    CompletableFuture<PageResult<T>> future = CompletableFuture.supplyAsync(() -> {
+                        log.debug("Fetching page offset={} limit={}", offset, pageSize);
+                        return fetcher.fetch(offset, pageSize);
+                    }, executor);
                     pending.addLast(new Pending<>(offset, future));
                 }
             }
@@ -198,8 +203,8 @@ public final class PagedStream<T> {
             synchronized (pending) {
                 pending.forEach(p -> p.future().cancel(true));
                 pending.clear();
+                executor.shutdown();
             }
-            executor.shutdown();
         }
     }
 }

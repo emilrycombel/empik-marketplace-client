@@ -56,6 +56,17 @@ class CursorPagedStreamTest {
     }
 
     @Test
+    void tokenRepeatedFromAnEarlierPageIsReported() {
+        try (Stream<String> s = CursorPagedStream.create(t -> switch (String.valueOf(t)) {
+            case "null" -> new Page<>(List.of("a"), "t1");
+            case "t1" -> new Page<>(List.of("b"), "t2");
+            default -> new Page<>(List.of("c"), "t1");
+        }, 2)) {
+            assertThatThrownBy(s::toList).isInstanceOf(IllegalStateException.class).hasMessageContaining("t1");
+        }
+    }
+
+    @Test
     void errorsReachTheConsumer() {
         try (Stream<String> s = CursorPagedStream.create(t -> {
             throw new AssertionError("broken");
@@ -81,13 +92,26 @@ class CursorPagedStreamTest {
         AtomicInteger calls = new AtomicInteger();
         try (Stream<Integer> s = CursorPagedStream.create(t -> {
             int n = calls.incrementAndGet();
-            return new Page<>(List.of(n), "next");
+            return new Page<>(List.of(n), "next-" + n);
         }, 2)) {
             var it = s.iterator();
             assertThat(it.next()).isEqualTo(1);
+            // Page 1 taken, pages 2 and 3 fill the queue, page 4 is fetched and waits for room.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (calls.get() < 4 && System.nanoTime() < deadline) {
+                TimeUnit.MILLISECONDS.sleep(10);
+            }
+            assertThat(calls).hasValue(4);
             TimeUnit.MILLISECONDS.sleep(300);
-            // page 1 taken, two queued, one more fetched and waiting for room
-            assertThat(calls.get()).isLessThanOrEqualTo(4);
+            assertThat(calls).as("producer is held back by the full queue").hasValue(4);
+            // Taking a page frees room for exactly one more fetch.
+            assertThat(it.next()).isEqualTo(2);
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (calls.get() < 5 && System.nanoTime() < deadline) {
+                TimeUnit.MILLISECONDS.sleep(10);
+            }
+            TimeUnit.MILLISECONDS.sleep(200);
+            assertThat(calls).hasValue(5);
         }
     }
 
