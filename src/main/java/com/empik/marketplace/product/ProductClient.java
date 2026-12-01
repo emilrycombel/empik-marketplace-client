@@ -4,9 +4,6 @@ import com.empik.marketplace.ImportTracking;
 import com.empik.marketplace.internal.Args;
 import com.empik.marketplace.internal.Csv;
 import com.empik.marketplace.internal.Multipart;
-import com.empik.marketplace.pagination.PageResult;
-import com.empik.marketplace.pagination.PagedStream;
-import com.empik.marketplace.pagination.PagingOptions;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.apache.logging.log4j.LogManager;
@@ -31,30 +28,29 @@ public class ProductClient {
     private static final MediaType CSV = MediaType.parseMediaType("text/csv");
 
     private final RestClient restClient;
-    private final PagingOptions paging;
 
-    public ProductClient(RestClient restClient, PagingOptions paging) {
+    public ProductClient(RestClient restClient) {
         this.restClient = Args.notNull(restClient, "restClient");
-        this.paging = paging == null ? PagingOptions.DEFAULT : paging;
     }
 
-    /** Products matching the filter's references (P31). Close the stream unless you read it to the end. */
+    /**
+     * Products matching the filter's references (P31). P31 returns at most 100 products, the same
+     * as the reference limit, so this is a single request, sent when the stream is first read.
+     */
     public Stream<Product> list(ProductFilter filter) {
         Args.notNull(filter, "filter");
         var params = filter.toQueryParams();
-        log.debug("Listing products for {}", params.getFirst("product_references"));
-        return PagedStream.create((offset, limit) -> {
-            ProductsResponse page = restClient.get()
+        return Stream.of(params).flatMap(p -> {
+            log.debug("Looking up products for {}", p.getFirst("product_references"));
+            ProductsResponse response = restClient.get()
                     .uri(b -> b.path("/products")
-                            .queryParam("offset", offset)
-                            .queryParam("max", limit)
-                            .queryParams(params)
+                            .queryParam("max", ProductFilter.MAX_REFERENCES)
+                            .queryParams(p)
                             .build())
                     .retrieve()
                     .body(ProductsResponse.class);
-            return page == null ? PageResult.empty()
-                    : new PageResult<>(page.products(), page.totalCount() == null ? -1 : page.totalCount());
-        }, paging);
+            return response == null || response.products() == null ? Stream.empty() : response.products().stream();
+        });
     }
 
     /** The catalogue product with this EAN, if there is one. */
@@ -108,7 +104,6 @@ public class ProductClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record ProductsResponse(@JsonProperty("products") List<Product> products,
-                            @JsonProperty("total_count") Long totalCount) {
+    record ProductsResponse(@JsonProperty("products") List<Product> products) {
     }
 }

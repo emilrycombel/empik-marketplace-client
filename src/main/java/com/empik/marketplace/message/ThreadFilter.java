@@ -21,15 +21,17 @@ public class ThreadFilter {
 
     /** Threads about these orders. */
     public ThreadFilter orders(List<String> orderIds) {
+        List<String> ids = List.copyOf(Args.notEmpty(orderIds, "orderIds"));
         this.entityType = "MMP_ORDER";
-        this.entityIds = List.copyOf(Args.notEmpty(orderIds, "orderIds"));
+        this.entityIds = ids;
         return this;
     }
 
     /** Threads about these offers. */
     public ThreadFilter offers(List<String> offerIds) {
+        List<String> ids = List.copyOf(Args.notEmpty(offerIds, "offerIds"));
         this.entityType = "MMP_OFFER";
-        this.entityIds = List.copyOf(Args.notEmpty(offerIds, "offerIds"));
+        this.entityIds = ids;
         return this;
     }
 

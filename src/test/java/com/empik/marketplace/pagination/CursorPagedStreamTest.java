@@ -33,9 +33,34 @@ class CursorPagedStreamTest {
     }
 
     @Test
-    void stopsAtEmptyPage() {
-        try (Stream<String> s = CursorPagedStream.create(t -> new Page<>(List.of(), "more"), 2)) {
+    void followsAnEmptyPageThatHasAToken() {
+        try (Stream<String> s = CursorPagedStream.create(t -> t == null
+                ? new Page<>(List.of(), "t1")
+                : new Page<>(List.of("later"), null), 2)) {
+            assertThat(s.toList()).containsExactly("later");
+        }
+    }
+
+    @Test
+    void stopsWhenThereIsNoNextToken() {
+        try (Stream<String> s = CursorPagedStream.create(t -> new Page<>(List.of(), null), 2)) {
             assertThat(s.toList()).isEmpty();
+        }
+    }
+
+    @Test
+    void repeatedTokenIsReportedInsteadOfLooping() {
+        try (Stream<String> s = CursorPagedStream.create(t -> new Page<>(List.of("x"), "same"), 2)) {
+            assertThatThrownBy(s::toList).isInstanceOf(IllegalStateException.class).hasMessageContaining("same");
+        }
+    }
+
+    @Test
+    void errorsReachTheConsumer() {
+        try (Stream<String> s = CursorPagedStream.create(t -> {
+            throw new AssertionError("broken");
+        }, 1)) {
+            assertThatThrownBy(s::toList).isInstanceOf(AssertionError.class).hasMessage("broken");
         }
     }
 

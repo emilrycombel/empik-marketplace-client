@@ -20,8 +20,9 @@ import java.util.stream.StreamSupport;
  *
  * <p>Each page needs the previous page's token, so pages are loaded one after another by a single
  * virtual thread that stays up to {@code prefetchPages} pages ahead of the consumer. Loading starts
- * on the first traversal. The stream ends when a page has no next token or no items. Close the
- * stream (or read it to the end) to stop the loader.
+ * on the first traversal. The stream ends when a page has no next token; a page without items but
+ * with a token is skipped. A token repeated by the server is reported as an error instead of
+ * looping. Close the stream (or read it to the end) to stop the loader.
  */
 public final class CursorPagedStream<T> {
 
@@ -39,7 +40,7 @@ public final class CursorPagedStream<T> {
         record Items<T>(List<T> items) implements Signal<T> {
         }
 
-        record Failure<T>(RuntimeException error) implements Signal<T> {
+        record Failure<T>(Throwable error) implements Signal<T> {
         }
 
         record End<T>() implements Signal<T> {
@@ -81,20 +82,27 @@ public final class CursorPagedStream<T> {
         try {
             while (!closed) {
                 Page<T> page = fetcher.apply(token);
-                if (page == null || page.items().isEmpty()) {
+                if (page == null) {
                     queue.put(new Signal.End<>());
                     return;
                 }
-                queue.put(new Signal.Items<>(page.items()));
-                token = page.nextPageToken();
-                if (token == null || token.isBlank()) {
+                if (!page.items().isEmpty()) {
+                    queue.put(new Signal.Items<>(page.items()));
+                }
+                // The token decides whether more pages exist; an empty page with a token is followed.
+                String next = page.nextPageToken();
+                if (next == null || next.isBlank()) {
                     queue.put(new Signal.End<>());
                     return;
                 }
+                if (next.equals(token)) {
+                    throw new IllegalStateException("Mirakl returned the same page token again: " + next);
+                }
+                token = next;
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             log.debug("Page fetch failed", e);
             try {
                 queue.put(new Signal.Failure<>(e));
@@ -128,8 +136,9 @@ public final class CursorPagedStream<T> {
                 try {
                     signal = queue.poll(CLOSE_CHECK_MS, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
                     finished = true;
+                    close();
+                    Thread.currentThread().interrupt();
                     return false;
                 }
                 switch (signal) {
@@ -139,7 +148,10 @@ public final class CursorPagedStream<T> {
                     case Signal.Items<T> items -> current = items.items().iterator();
                     case Signal.Failure<T> failure -> {
                         finished = true;
-                        throw failure.error();
+                        Throwable error = failure.error();
+                        if (error instanceof RuntimeException re) throw re;
+                        if (error instanceof Error err) throw err;
+                        throw new IllegalStateException("Page fetch failed", error);
                     }
                     case Signal.End<T> end -> finished = true;
                 }

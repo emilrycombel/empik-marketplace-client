@@ -57,9 +57,15 @@ public class OrderClient {
     public Optional<Order> get(String orderId) {
         String id = Args.notBlank(orderId, "orderId");
         log.debug("Fetching order {}", id);
-        try (Stream<Order> orders = list(new OrderFilter().orderIds(List.of(id)))) {
-            return orders.findFirst();
+        var params = new OrderFilter().orderIds(List.of(id)).toQueryParams();
+        OrdersResponse response = restClient.get()
+                .uri(b -> b.path("/orders").queryParam("paginate", false).queryParams(params).build())
+                .retrieve()
+                .body(OrdersResponse.class);
+        if (response == null || response.orders() == null) {
+            return Optional.empty();
         }
+        return response.orders().stream().filter(o -> id.equals(o.orderId())).findFirst();
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

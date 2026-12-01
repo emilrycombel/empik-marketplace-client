@@ -39,6 +39,10 @@ public class MiraklClientAutoConfiguration {
     public TokenProvider miraklTokenProvider(MiraklClientProperties properties,
                                              ObjectProvider<TokenStore> tokenStore) {
         TokenStore store = tokenStore.getIfAvailable();
+        if (store == null && "jdbc".equalsIgnoreCase(properties.tokenStore())) {
+            throw new IllegalStateException(
+                    "empik.marketplace.token-store=jdbc requires a DataSource bean (add spring-boot-starter-jdbc)");
+        }
         if (store == null && StringUtils.hasText(properties.apiKeyFile())) {
             store = new FileTokenStore(Path.of(properties.apiKeyFile().strip()));
         }
@@ -54,8 +58,7 @@ public class MiraklClientAutoConfiguration {
         if (StringUtils.hasText(properties.apiKey())) {
             return new StaticTokenProvider(properties.apiKey());
         }
-        throw new IllegalStateException(
-                "empik.marketplace.token-store=jdbc requires a DataSource bean (add spring-boot-starter-jdbc)");
+        throw new IllegalStateException("No Mirakl API key source configured");
     }
 
     @Bean

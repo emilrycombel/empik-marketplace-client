@@ -23,13 +23,20 @@ public class ProductFilter {
     }
 
     public ProductFilter reference(ProductReference reference) {
-        references.add(Args.notNull(reference, "reference"));
-        Args.maxSize(references, MAX_REFERENCES, "references");
+        Args.notNull(reference, "reference");
+        if (references.size() >= MAX_REFERENCES) {
+            throw new IllegalArgumentException("references accepts at most " + MAX_REFERENCES + " values");
+        }
+        references.add(reference);
         return this;
     }
 
     public ProductFilter references(List<ProductReference> refs) {
-        Args.notEmpty(refs, "references").forEach(this::reference);
+        Args.notEmpty(refs, "references");
+        if (references.size() + refs.size() > MAX_REFERENCES) {
+            throw new IllegalArgumentException("references accepts at most " + MAX_REFERENCES + " values");
+        }
+        refs.forEach(this::reference);
         return this;
     }
 

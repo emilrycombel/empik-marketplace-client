@@ -128,6 +128,27 @@ class PagedStreamTest {
     }
 
     @Test
+    void closingFromAnotherThreadReleasesConsumerWaitingOnAPage() throws Exception {
+        CountDownLatch waiting = new CountDownLatch(1);
+        Stream<Long> s = PagedStream.create((o, l) -> {
+            if (o == 0) {
+                waiting.countDown();
+            }
+            try {
+                Thread.sleep(10_000);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException("interrupted");
+            }
+            return new PageResult<>(List.of(o), 10);
+        }, new PagingOptions(1, 1));
+        var consumer = java.util.concurrent.CompletableFuture.supplyAsync(s::toList);
+        assertThat(waiting.await(2, TimeUnit.SECONDS)).isTrue();
+        TimeUnit.MILLISECONDS.sleep(100);
+        s.close();
+        assertThat(consumer.get(2, TimeUnit.SECONDS)).isEmpty();
+    }
+
+    @Test
     void rejectsInvalidPagingOptions() {
         assertThatThrownBy(() -> new PagingOptions(0, 2)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new PagingOptions(101, 2)).isInstanceOf(IllegalArgumentException.class);

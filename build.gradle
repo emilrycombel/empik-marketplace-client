@@ -29,7 +29,8 @@ ext {
 
 dependencies {
     // Spring Boot 4 BOM manages Spring Framework 7, Jackson 3, Log4j 2 and test library versions.
-    implementation platform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")
+    // Exported (api) so consumers get versions for the versionless spring-web api dependency.
+    api platform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")
     annotationProcessor platform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")
     testImplementation platform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")
     compileOnly platform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")

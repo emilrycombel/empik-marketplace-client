@@ -13,6 +13,7 @@ import com.empik.marketplace.offer.OfferUpsert;
 import com.empik.marketplace.order.Order;
 import com.empik.marketplace.order.OrderFilter;
 import com.empik.marketplace.product.Product;
+import com.empik.marketplace.product.ProductFilter;
 import com.empik.marketplace.http.MiraklRestClientFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -175,6 +176,63 @@ class MiraklClientHttpTest {
         assertThat(client.products().findByEan("5901234123457")).map(Product::productSku).contains("P1");
         assertThat(server.requests("GET /api/products").getFirst().query())
                 .containsEntry("product_references", "EAN|5901234123457");
+    }
+
+    @Test
+    void productLookupIsOneRequestEvenWithoutTotalCount() {
+        server.on("GET /api/products", req -> Response.json("""
+                {"products":[{"product_sku":"P1"},{"product_sku":"P2"}]}"""));
+
+        try (Stream<Product> s = client.products().list(new ProductFilter().ean("1").ean("2"))) {
+            assertThat(s.map(Product::productSku).toList()).containsExactly("P1", "P2");
+        }
+        assertThat(server.requests("GET /api/products")).hasSize(1);
+        assertThat(server.requests("GET /api/products").getFirst().query())
+                .containsEntry("max", "100").containsEntry("product_references", "EAN|1,EAN|2");
+    }
+
+    @Test
+    void productFilterStaysWithinTheReferenceLimit() {
+        ProductFilter filter = new ProductFilter();
+        IntStream.range(0, ProductFilter.MAX_REFERENCES).forEach(i -> filter.ean("ean" + i));
+        assertThatThrownBy(() -> filter.ean("one-too-many")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(filter.toQueryParams().getFirst("product_references").split(",")).hasSize(ProductFilter.MAX_REFERENCES);
+    }
+
+    @Test
+    void orderGetIsASingleUnpagedRequest() {
+        server.on("GET /api/orders", req -> Response.json("""
+                {"orders":[{"order_id":"E-1","order_state":"SHIPPED"}],"total_count":1}"""));
+
+        assertThat(client.orders().get("E-1")).map(Order::orderState).contains("SHIPPED");
+        assertThat(server.requests("GET /api/orders")).singleElement().satisfies(r ->
+                assertThat(r.query()).containsEntry("order_ids", "E-1").containsEntry("paginate", "false"));
+    }
+
+    @Test
+    void threadsWithMoreMessagesThanReturnedAreReadInFull() {
+        server.on("GET /api/inbox/threads", req -> Response.json("""
+                {"data":[{"id":"t1","metadata":{"total_count":2},"messages":[{"id":"m2","body":"latest"}]}]}"""));
+        server.on("GET /api/inbox/threads/t1", req -> Response.json("""
+                {"id":"t1","metadata":{"total_count":2},"messages":[{"id":"m1","body":"first"},{"id":"m2","body":"latest"}]}"""));
+
+        try (Stream<Message> s = client.messages().list("E-1")) {
+            assertThat(s.map(Message::body).toList()).containsExactly("first", "latest");
+        }
+        assertThat(server.requests("GET /api/inbox/threads/t1")).hasSize(1);
+    }
+
+    @Test
+    void failedFilterCallsLeaveTheFilterUnchanged() {
+        var filter = new com.empik.marketplace.message.ThreadFilter().orders(List.of("E-1"));
+        assertThatThrownBy(() -> filter.offers(List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThat(filter.toQueryParams()).containsEntry("entity_type", List.of("MMP_ORDER"));
+    }
+
+    @Test
+    void offerUpsertRejectsNegativeLeadTime() {
+        assertThatThrownBy(() -> new OfferUpsert("S", "590", "EAN", BigDecimal.ONE, 1, "11", null, null, -1,
+                null, null, null, null, null, null, "update")).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

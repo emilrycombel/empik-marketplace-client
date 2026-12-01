@@ -110,6 +110,14 @@ class MiraklClientAutoConfigurationTest {
     }
 
     @Test
+    void jdbcStoreWithoutDataSourceFailsEvenWhenAKeyIsConfigured() {
+        runner.withPropertyValues("empik.marketplace.token-store=jdbc", "empik.marketplace.api-key=abc",
+                        "empik.marketplace.base-url=https://x")
+                .run(ctx -> assertThat(ctx).hasFailed()
+                        .getFailure().rootCause().hasMessageContaining("DataSource"));
+    }
+
+    @Test
     void jdbcStoreWithoutDataSourceFailsClearly() {
         runner.withPropertyValues("empik.marketplace.token-store=jdbc", "empik.marketplace.base-url=https://x")
                 .run(ctx -> assertThat(ctx).hasFailed()

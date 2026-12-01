@@ -53,12 +53,26 @@ public class MessageClient {
         }, paging.prefetchPages());
     }
 
-    /** All messages on an order's threads, thread by thread. Close the stream unless you read it to the end. */
+    /**
+     * All messages on an order's threads, thread by thread. M11 may return only a thread's latest
+     * messages, so a thread whose message count is higher than what M11 returned is re-read with M10.
+     * Close the stream unless you read it to the end.
+     */
     public Stream<Message> list(String orderId) {
         String id = Args.notBlank(orderId, "orderId");
         log.debug("Listing messages for order {}", id);
         return listThreads(new ThreadFilter().orders(List.of(id)).withMessages(true))
+                .map(this::complete)
                 .flatMap(t -> t.messages() == null ? Stream.empty() : t.messages().stream());
+    }
+
+    private MessageThread complete(MessageThread thread) {
+        int returned = thread.messages() == null ? 0 : thread.messages().size();
+        Integer total = thread.metadata() == null ? null : thread.metadata().totalCount();
+        if ((total != null && total > returned) || (total == null && thread.messages() == null)) {
+            return getThread(thread.id());
+        }
+        return thread;
     }
 
     /** One thread with its messages (M10). */

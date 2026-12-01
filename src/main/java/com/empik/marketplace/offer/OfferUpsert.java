@@ -47,6 +47,9 @@ public record OfferUpsert(
             Args.notNegative(Args.notNull(quantity, "quantity"), "quantity");
             stateCode = Args.notBlank(stateCode, "stateCode");
         }
+        if (leadtimeToShip != null) {
+            Args.notNegative(leadtimeToShip, "leadtimeToShip");
+        }
         additionalFields = additionalFields == null ? null : List.copyOf(additionalFields);
     }
 

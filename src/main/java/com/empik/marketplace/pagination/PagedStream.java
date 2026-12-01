@@ -40,6 +40,8 @@ public final class PagedStream<T> {
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final Deque<Pending<T>> pending = new ArrayDeque<>();
     private volatile boolean closed;
+    /** The page the consumer is waiting for; guarded by {@code pending}. */
+    private CompletableFuture<PageResult<T>> active;
 
     private PagedStream(PageFetcher<T> fetcher, int pageSize, int prefetchPages) {
         this.fetcher = fetcher;
@@ -82,6 +84,10 @@ public final class PagedStream<T> {
         synchronized (pending) {
             pending.forEach(p -> p.future().cancel(true));
             pending.clear();
+            if (active != null) {
+                active.cancel(true);
+                active = null;
+            }
         }
         executor.shutdownNow();
     }
@@ -125,15 +131,19 @@ public final class PagedStream<T> {
         private boolean loadNextPage() {
             Pending<T> next;
             synchronized (pending) {
+                if (closed) {
+                    return false;
+                }
                 next = pending.pollFirst();
-            }
-            if (next == null) {
-                return false;
-            }
-            if (totalCount >= 0 && next.offset() >= totalCount) {
-                // Requested before the total was known and lies past the end.
-                next.future().cancel(true);
-                return false;
+                if (next == null) {
+                    return false;
+                }
+                if (totalCount >= 0 && next.offset() >= totalCount) {
+                    // Requested before the total was known and lies past the end.
+                    next.future().cancel(true);
+                    return false;
+                }
+                active = next.future();
             }
             PageResult<T> page;
             try {
@@ -142,11 +152,18 @@ public final class PagedStream<T> {
                 return false;
             } catch (CompletionException e) {
                 finished = true;
+                if (closed) {
+                    // Closing interrupted the fetch; end quietly rather than report it.
+                    return false;
+                }
                 shutdown();
                 if (e.getCause() instanceof RuntimeException re) {
                     throw re;
                 }
                 throw new IllegalStateException("Failed to fetch page", e.getCause());
+            }
+            synchronized (pending) {
+                active = null;
             }
             if (page.totalCount() >= 0) {
                 totalCount = page.totalCount();

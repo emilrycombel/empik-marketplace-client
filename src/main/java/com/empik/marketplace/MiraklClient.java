@@ -37,7 +37,7 @@ public class MiraklClient {
 
     public MiraklClient(RestClient restClient, PagingOptions paging) {
         Args.notNull(restClient, "restClient");
-        this.products = new ProductClient(restClient, paging);
+        this.products = new ProductClient(restClient);
         this.offers = new OfferClient(restClient, paging);
         this.orders = new OrderClient(restClient, paging);
         this.messages = new MessageClient(restClient, paging);
