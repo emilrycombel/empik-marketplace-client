@@ -55,7 +55,8 @@ public class MessageClient {
 
     /**
      * All messages on an order's threads, thread by thread. M11 may return only a thread's latest
-     * messages, so a thread whose message count is higher than what M11 returned is re-read with M10.
+     * messages, so a thread is re-read with M10 when its message count is higher than what M11
+     * returned, or when M11 reports no count.
      * Close the stream unless you read it to the end.
      */
     public Stream<Message> list(String orderId) {
@@ -69,7 +70,8 @@ public class MessageClient {
     private MessageThread complete(MessageThread thread) {
         int returned = thread.messages() == null ? 0 : thread.messages().size();
         Integer total = thread.metadata() == null ? null : thread.metadata().totalCount();
-        if ((total != null && total > returned) || (total == null && thread.messages() == null)) {
+        // Without a count we cannot tell whether M11 cut the thread short, so read it in full.
+        if (total == null || total > returned) {
             return getThread(thread.id());
         }
         return thread;

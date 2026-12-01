@@ -223,6 +223,18 @@ class MiraklClientHttpTest {
     }
 
     @Test
+    void threadsWithoutAMessageCountAreReadInFull() {
+        server.on("GET /api/inbox/threads", req -> Response.json("""
+                {"data":[{"id":"t9","messages":[{"id":"m2","body":"latest"}]}]}"""));
+        server.on("GET /api/inbox/threads/t9", req -> Response.json("""
+                {"id":"t9","messages":[{"id":"m1","body":"first"},{"id":"m2","body":"latest"}]}"""));
+
+        try (Stream<Message> s = client.messages().list("E-1")) {
+            assertThat(s.map(Message::body).toList()).containsExactly("first", "latest");
+        }
+    }
+
+    @Test
     void failedFilterCallsLeaveTheFilterUnchanged() {
         var filter = new com.empik.marketplace.message.ThreadFilter().orders(List.of("E-1"));
         assertThatThrownBy(() -> filter.offers(List.of())).isInstanceOf(IllegalArgumentException.class);
@@ -279,11 +291,11 @@ class MiraklClientHttpTest {
             calls.incrementAndGet();
             if (req.query().get("page_token") == null) {
                 return Response.json("""
-                        {"data":[{"id":"t1","messages":[{"id":"m1","body":"Dzień dobry","from":{"type":"CUSTOMER"}}]}],
+                        {"data":[{"id":"t1","metadata":{"total_count":1},"messages":[{"id":"m1","body":"Dzień dobry","from":{"type":"CUSTOMER"}}]}],
                          "next_page_token":"abc"}""");
             }
             return Response.json("""
-                    {"data":[{"id":"t2","messages":[{"id":"m2","body":"Second"}]}]}""");
+                    {"data":[{"id":"t2","metadata":{"total_count":1},"messages":[{"id":"m2","body":"Second"}]}]}""");
         });
 
         List<Message> messages;

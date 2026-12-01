@@ -11,7 +11,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryPermission;
 import java.nio.file.attribute.AclEntryType;
-import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
 import java.util.EnumSet;
@@ -56,8 +56,8 @@ public class FileTokenStore implements TokenStore {
                 tmp = Files.createTempFile(dir, ".mirakl-token", ".tmp",
                         PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
             } else {
-                tmp = Files.createTempFile(dir, ".mirakl-token", ".tmp");
-                restrictToOwner(tmp);
+                // Created with an owner-only ACL, so it is never readable by others, not even briefly.
+                tmp = Files.createTempFile(dir, ".mirakl-token", ".tmp", ownerOnlyAcl(dir));
             }
             Files.writeString(tmp, apiKey, StandardCharsets.UTF_8);
             try {
@@ -83,21 +83,32 @@ public class FileTokenStore implements TokenStore {
     }
 
     /**
-     * On ACL file systems (Windows), replaces the inherited ACL with a single entry granting the
-     * file's owner full access, before the key is written. The move keeps the file's own ACL.
+     * On ACL file systems (Windows), an {@code acl:acl} creation attribute granting only the current
+     * user access. It replaces the inherited ACL when the file is created; a move on the same volume
+     * keeps it. Fails when the file system supports neither POSIX permissions nor ACLs.
      */
-    private static void restrictToOwner(Path file) throws IOException {
-        AclFileAttributeView view = Files.getFileAttributeView(file, AclFileAttributeView.class);
-        if (view == null) {
-            throw new IOException("Cannot restrict access to " + file + ": no POSIX or ACL support");
+    static FileAttribute<List<AclEntry>> ownerOnlyAcl(Path dir) throws IOException {
+        if (!FileSystems.getDefault().supportedFileAttributeViews().contains("acl")) {
+            throw new IOException("Cannot protect the API key in " + dir + ": no POSIX or ACL support");
         }
-        UserPrincipal owner = Files.getOwner(file);
-        AclEntry ownerOnly = AclEntry.newBuilder()
+        UserPrincipal user = dir.getFileSystem().getUserPrincipalLookupService()
+                .lookupPrincipalByName(System.getProperty("user.name"));
+        List<AclEntry> acl = List.of(AclEntry.newBuilder()
                 .setType(AclEntryType.ALLOW)
-                .setPrincipal(owner)
+                .setPrincipal(user)
                 .setPermissions(EnumSet.allOf(AclEntryPermission.class))
-                .build();
-        view.setAcl(List.of(ownerOnly));
+                .build());
+        return new FileAttribute<>() {
+            @Override
+            public String name() {
+                return "acl:acl";
+            }
+
+            @Override
+            public List<AclEntry> value() {
+                return acl;
+            }
+        };
     }
 
     private static boolean posix() {
